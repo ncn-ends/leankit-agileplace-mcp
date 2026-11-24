@@ -1,0 +1,15 @@
+# build output
+/leankit-mcp
+/leankit-mcp-*
+*.exe
+/dist/
+
+# secrets
+.env
+.env.*
+
+# nix
+/result
+.direnv/
+
+docs/*
