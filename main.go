@@ -1,10 +1,10 @@
 package main
 
 import (
-	 	"bufio"
-		"encoding/json"
-		"fmt"
-		"os"
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
 )
 
 type request struct {
@@ -56,7 +56,7 @@ func main() {
 
 		// Go cases don't fall through so no break is needed
 		switch req.Method {
-		// this is run when claude code starts up, then persists regardless of how many sessions starts up
+		// this is run when claude code starts a session
 		// this establishes that the mcp server process is ready and what capabilities it has
 		case "initialize":
 			// anonymous structs are structs with no name, because they're only used here
@@ -72,8 +72,8 @@ func main() {
 				"result": obj{
 					"protocolVersion": p.ProtocolVersion,
 					// listing the categories of of features supported. claude then requests tools/list
-					"capabilities": obj{"tools": obj{}},// not offering anything yet. just testing handshake 
-					"serverInfo": obj{"name": "leankit-agileplace", "version": "0.0.0"},
+					"capabilities": obj{"tools": obj{}},
+					"serverInfo":   obj{"name": "leankit-agileplace", "version": "0.0.0"},
 				},
 			})
 
@@ -83,31 +83,46 @@ func main() {
 				"id": req.ID,
 				"result": obj{
 					// a slice holding 1 obj
-					"tools": []obj{obj{
-						"name": "hello",
+					"tools": []obj{{
+						"name":        "hello",
 						"description": "Says hello world. Use when the user asks to test the LeanKit AgilePlace MCP server.",
 						"inputSchema": obj{"type": "object", "properties": obj{}},
 					}},
 				},
 			})
-			
+
 		case "tools/call":
+			var p struct {
+				Name string `json:"name"`
+				Arguments json.RawMessage `json:"arguments"` // each tool decodes its own arguments
+			}
+			json.Unmarshal(req.Params, &p)
+			var text string
+			isError := false
+
+			switch p.Name {
+			case "hello":
+				text = "hello world from LeanKit AgilePlace MCP Server"
+			default:
+				// Claude tried to run an unknown tool
+				// Need to communicate to model so it understands why it failed
+				text = "unknown tool " + p.Name
+				isError = true
+			}
+
 			send(obj{
 				"id": req.ID,
 				"result": obj{
-					// a slice holding 1 obj
-					"content": []obj{obj{
-						"type": "text",
-						"text": "hello world from the LeanKit AgilePlace MCP Server",
-					}},
+					"content": []obj{obj{"type": "text", "text": text}},
+					"isError": isError,
 				},
 			})
-		
+
 		default:
 			send(obj{
 				"id": req.ID,
 				"error": obj{
-					"code": -32601,
+					"code":    -32601,
 					"message": "unknown method " + req.Method,
 				},
 			})
