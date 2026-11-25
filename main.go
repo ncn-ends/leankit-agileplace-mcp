@@ -17,6 +17,17 @@ type request struct {
 	Params json.RawMessage `json:"params"`
 }
 
+// type alias for a dictionary with string keys and values of any type
+// similar to js object literals
+type obj = map[string]any
+
+func send(msg obj) {
+	msg["jsonrpc"] = "2.0"
+
+	// Go automatically adds a new line after when using Encode
+	json.NewEncoder(os.Stdout).Encode(msg)
+}
+
 func main() {
 	fmt.Fprintln(os.Stderr, "leankit-agileplace-mcp starting")
 
@@ -38,11 +49,74 @@ func main() {
 			continue
 		}
 
-		fmt.Fprintln(os.Stderr, "method:", req.Method, "id:", string(req.ID))
-	}
+		fmt.Fprintln(os.Stderr, "<-", req.Method)
+		if req.ID == nil {
+			continue
+		}
 
-	if err := scanner.Err(); err != nil {
-		fmt.Fprintln(os.Stderr, "stdin error:", err)
-		os.Exit(1)
+		// Go cases don't fall through so no break is needed
+		switch req.Method {
+		// this is run when claude code starts up, then persists regardless of how many sessions starts up
+		// this establishes that the mcp server process is ready and what capabilities it has
+		case "initialize":
+			// anonymous structs are structs with no name, because they're only used here
+			var p struct {
+				ProtocolVersion string `json:"protocolVersion"`
+			}
+
+			// decoding raw params into p. if it fails, the field stays ""
+			json.Unmarshal(req.Params, &p)
+
+			send(obj{
+				"id": req.ID,
+				"result": obj{
+					"protocolVersion": p.ProtocolVersion,
+					// listing the categories of of features supported. claude then requests tools/list
+					"capabilities": obj{"tools": obj{}},// not offering anything yet. just testing handshake 
+					"serverInfo": obj{"name": "leankit-agileplace", "version": "0.0.0"},
+				},
+			})
+
+		// description for the tools offered and the schema for each
+		case "tools/list":
+			send(obj{
+				"id": req.ID,
+				"result": obj{
+					// a slice holding 1 obj
+					"tools": []obj{obj{
+						"name": "hello",
+						"description": "Says hello world. Use when the user asks to test the LeanKit AgilePlace MCP server.",
+						"inputSchema": obj{"type": "object", "properties": obj{}},
+					}},
+				},
+			})
+			
+		case "tools/call":
+			send(obj{
+				"id": req.ID,
+				"result": obj{
+					// a slice holding 1 obj
+					"content": []obj{obj{
+						"type": "text",
+						"text": "hello world from the LeanKit AgilePlace MCP Server",
+					}},
+				},
+			})
+		
+		default:
+			send(obj{
+				"id": req.ID,
+				"error": obj{
+					"code": -32601,
+					"message": "unknown method " + req.Method,
+				},
+			})
+
+		}
+
+		if err := scanner.Err(); err != nil {
+			fmt.Fprintln(os.Stderr, "stdin error:", err)
+			os.Exit(1)
+		}
 	}
 }

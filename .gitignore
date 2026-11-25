@@ -1,6 +1,6 @@
 # build output
-/leankit-mcp
-/leankit-mcp-*
+/leankit-agileplace-mcp
+/leankit-agileplace-mcp-*
 *.exe
 /dist/
 
