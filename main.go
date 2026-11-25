@@ -141,11 +141,18 @@ func main() {
 				"id": req.ID,
 				"result": obj{
 					// a slice holding 1 obj
-					"tools": []obj{{
-						"name":        "check_connection",
-						"description": "Check the connection with the LeanKit API, ensuring it works and shows the user the API token belongs to. Use when the user asks to test the connection or when other LeanKit tools fail. Summarize the results for the user, removing technical details they probably wouldn't care about. Focus on providing info that proves the configuration is correct and we are connected.",
-						"inputSchema": obj{"type": "object", "properties": obj{}},
-					}},
+					"tools": []obj{
+						{
+							"name":        "check_connection",
+							"description": "Check the connection with the LeanKit API, ensuring it works and shows the user the API token belongs to. Use when the user asks to test the connection or when other LeanKit tools fail. Summarize the results for the user, removing technical details they probably wouldn't care about. Focus on providing info that proves the configuration is correct and we are connected.",
+							"inputSchema": obj{"type": "object", "properties": obj{}},
+						},
+						{
+							"name": "list_boards",
+							"description": "List the LeanKit AgilePlace boards the user can access with their IDs. Use this first to find a board id for other tools.",
+							"inputSchema": obj{"type": "object", "properties": obj{}},
+						},
+					},
 				},
 			})
 
@@ -163,6 +170,14 @@ func main() {
 				body, err := lkGet("/user/me")
 				if err != nil {
 					text = "Leankit connection failed: " + err.Error()
+					isError = true
+				} else {
+					text = body
+				}
+			case "list_boards": 
+				body, err := lkGet("/board?limit=200")
+				if err != nil {
+					text = "Listing boards failed: " + err.Error()
 					isError = true
 				} else {
 					text = body
