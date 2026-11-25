@@ -4,7 +4,10 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
+	"time"
 )
 
 type request struct {
@@ -26,6 +29,43 @@ var (
 	leankitHost string // e.g. subdomain.leankit.com
 	leankitToken string // user personal API token
 )
+
+// reusing a reference to the same client, similar to .NET
+var httpClient = &http.Client{Timeout: 30 * time.Second}
+
+func lkGet(path string) (string, error) {
+	url := "https://" + leankitHost + "/io" + path
+
+	// only fails if url is malformed
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return "", err
+	}
+
+	req.Header.Set("Authorization", "Bearer "+leankitToken)
+	req.Header.Set("Accept", "application/json")
+
+	// err means no response at all, like dns failure, no network, timeout, etc. 
+	// includes if the LEANKIT_HOSTNAME is invalid
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+
+	// defer means this gets run when the function hits return, whenever it might do that. kind of like a finally block
+	defer resp.Body.Close()
+
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", err
+	}
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("LeanKit returned %s: %s", resp.Status, data)
+	}
+
+	return string(data), nil
+}
 
 func send(msg obj) {
 	msg["jsonrpc"] = "2.0"
@@ -102,8 +142,8 @@ func main() {
 				"result": obj{
 					// a slice holding 1 obj
 					"tools": []obj{{
-						"name":        "hello",
-						"description": "Says hello world. Use when the user asks to test the LeanKit AgilePlace MCP server.",
+						"name":        "check_connection",
+						"description": "Check the connection with the LeanKit API, ensuring it works and shows the user the API token belongs to. Use when the user asks to test the connection or when other LeanKit tools fail. Summarize the results for the user, removing technical details they probably wouldn't care about. Focus on providing info that proves the configuration is correct and we are connected.",
 						"inputSchema": obj{"type": "object", "properties": obj{}},
 					}},
 				},
@@ -119,8 +159,14 @@ func main() {
 			isError := false
 
 			switch p.Name {
-			case "hello":
-				text = "hello world from LeanKit AgilePlace MCP Server"
+			case "check_connection":
+				body, err := lkGet("/user/me")
+				if err != nil {
+					text = "Leankit connection failed: " + err.Error()
+					isError = true
+				} else {
+					text = body
+				}
 			default:
 				// Claude tried to run an unknown tool
 				// Need to communicate to model so it understands why it failed
