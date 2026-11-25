@@ -167,6 +167,34 @@ func main() {
 								"required": []string{"boardId"},
 							},
 						},
+						{
+							"name": "list_cards",
+							"description": "List the cards on a LeanKit AgilePlace board, with their ids, titles, and lanes. Use list_boards first if you don't know the board_id.",
+							"inputSchema": obj{
+								"type": "object",
+								"properties": obj{
+									"boardId": obj{
+										"type": "string",
+										"description": "The board id, from list_boards",
+									},
+								},
+								"required": []string{"boardId"},
+							},
+						},
+						{
+							"name": "get_card",
+							"description": "Get full details of one LeanKit AgilePlace card by id: title, description, lane, asigness, description, and more. Get the id from list_cards, or from the URL if the user provides it. (the numbers at the end of the URL)",
+							"inputSchema": obj{
+								"type": "object",
+								"properties": obj{
+									"cardId": obj{
+										"type": "string",
+										"description": "The card id",
+									},
+								},
+								"required": []string{"cardId"},
+							},
+						},
 					},
 				},
 			})
@@ -211,6 +239,45 @@ func main() {
 				body, err := lkGet("/board/" + url.PathEscape(args.BoardID))
 				if err != nil {
 					text = "Getting board failed: " + err.Error()
+					isError = true
+				} else {
+					text = body
+				}
+			case "list_cards":
+				var args struct {
+					BoardID string `json:"boardId"`
+				}
+
+				if err := json.Unmarshal(p.Arguments, &args); err != nil || args.BoardID == "" {
+					text = "list_cards needs a boardId string"
+					isError = true
+					break
+				}
+
+				q := url.Values{}
+				q.Set("board", args.BoardID)
+				q.Set("limit", "200")
+
+				body, err := lkGet("/card?" + q.Encode())
+				if err != nil {
+					text = "Listing cards failed: " + err.Error()
+					isError = true
+				} else {
+					text = body
+				}
+			case "get_card":
+				var args struct {
+					CardID string `json:"cardId"`
+				}
+				if err := json.Unmarshal(p.Arguments, &args); err != nil || args.CardID == "" {
+					text = "get_card needs a cardId string"
+					isError = true
+					break
+				}
+
+				body, err := lkGet("/card/" + url.PathEscape(args.CardID))
+				if err != nil {
+					text = "Getting card failed: " + err.Error()
 					isError = true
 				} else {
 					text = body
