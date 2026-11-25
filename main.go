@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"time"
 )
@@ -152,6 +153,20 @@ func main() {
 							"description": "List the LeanKit AgilePlace boards the user can access with their IDs. Use this first to find a board id for other tools.",
 							"inputSchema": obj{"type": "object", "properties": obj{}},
 						},
+						{
+							"name": "get_board",
+							"description": "Get a LeanKit AgilePlace board by id, including its lanes and their ids. Use list_boards first if you don't know the board ID.",
+							"inputSchema": obj{
+								"type": "object",
+								"properties": obj{
+									"boardId": obj{
+										"type": "string",
+										"description": "The board id, from list_boards",
+									},
+								},
+								"required": []string{"boardId"},
+							},
+						},
 					},
 				},
 			})
@@ -178,6 +193,24 @@ func main() {
 				body, err := lkGet("/board?limit=200")
 				if err != nil {
 					text = "Listing boards failed: " + err.Error()
+					isError = true
+				} else {
+					text = body
+				}
+			case "get_board": 
+				var args struct {
+					BoardID string `json:"boardId"`
+				}
+
+				if err := json.Unmarshal(p.Arguments, &args); err != nil || args.BoardID == "" {
+					text = "get_board needs a boardId string"
+					isError = true
+					break
+				}
+
+				body, err := lkGet("/board/" + url.PathEscape(args.BoardID))
+				if err != nil {
+					text = "Getting board failed: " + err.Error()
 					isError = true
 				} else {
 					text = body
