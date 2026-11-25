@@ -21,6 +21,12 @@ type request struct {
 // similar to js object literals
 type obj = map[string]any
 
+// comes from env vars, passed when mcp server is registered with `claude mcp add`
+var (
+	leankitHost string // e.g. subdomain.leankit.com
+	leankitToken string // user personal API token
+)
+
 func send(msg obj) {
 	msg["jsonrpc"] = "2.0"
 
@@ -30,6 +36,15 @@ func send(msg obj) {
 
 func main() {
 	fmt.Fprintln(os.Stderr, "leankit-agileplace-mcp starting")
+
+	// env vars always exist as the Go zero value (empty string), so have to assign them now
+	leankitHost = os.Getenv("LEANKIT_HOST")
+	leankitToken = os.Getenv("LEANKIT_TOKEN")
+
+	if leankitHost == "" || leankitToken == "" {
+		fmt.Fprintln(os.Stderr, "Invalid configuration. LEANKIT_HOST and LEANKIT_TOKEN must be set. View project README for details on configuring.")
+		os.Exit(1)
+	}
 
 	scanner := bufio.NewScanner(os.Stdin)
 	for scanner.Scan() {
@@ -76,6 +91,9 @@ func main() {
 					"serverInfo":   obj{"name": "leankit-agileplace", "version": "0.0.0"},
 				},
 			})
+		
+		case "ping":
+			send(obj{"id": req.ID, "result": obj{}})
 
 		// description for the tools offered and the schema for each
 		case "tools/list":
