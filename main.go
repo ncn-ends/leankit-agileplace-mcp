@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -28,8 +29,9 @@ type obj = map[string]any
 
 // comes from env vars, passed when mcp server is registered with `claude mcp add`
 var (
-	leankitHost  string // e.g. subdomain.leankit.com
-	leankitToken string // user personal API token
+	leankitHost     string // e.g. subdomain.leankit.com
+	leankitToken    string // user personal API token
+	leankitReadOnly bool   // hides and blocks all mutation tools
 )
 
 type tool struct {
@@ -38,18 +40,16 @@ type tool struct {
 	InputSchema obj    `json:"inputSchema"`
 	// each tool will decode its own args
 	Run func(args json.RawMessage) (string, error) `json:"-"`
+	// ReadOnly marks tools that only read LeanKit data.
+	// Zero value false = treated as a write tool, so it's hidden when
+	// LEANKIT_READ_ONLY=true. Forgetting to set it fails safe.
+	ReadOnly bool `json:"-"`
 }
 
-// Fields the card list tools ask LeanKit for. Full card objects are large,
-// and up to 200 of them would fill the model's context. get_card still
-// returns everything.
 const cardListFields = "id,title,lane,assignedUsers,blockedStatus,plannedFinish"
 
-// Appended to the descriptions of tools that take the sort and offset arguments.
 const sortNote = " Results are sorted by most recent activity by default. If the user asks for a different order, use the sort and sortDirection arguments. You can also change the sort yourself when the user can't find something or a different order would find it faster. Results come in pages: pageMeta.totalRecords is the total number of matches. To get the next page, call again with offset increased by the number of cards returned. Don't page through every card unless the user explicitly asks or it's needed to find what they want, and don't mention the sorting or paging unless it's relevant."
 
-// Optional sort arguments shared by the card list tools.
-// "enum" limits the model to the values LeanKit documents.
 var sortProp = obj{
 	"type":        "string",
 	"enum":        []string{"activity", "rank", "title", "header", "type", "board", "status", "plannedStart", "plannedFinish"},
@@ -62,22 +62,17 @@ var sortDirectionProp = obj{
 	"description": "Optional sort direction. Defaults to DESC when sorting by activity.",
 }
 
-// Optional paging argument shared by the card list tools.
 var offsetProp = obj{
 	"type":        "integer",
 	"minimum":     0,
 	"description": "Optional number of cards to skip, for fetching the next page. Defaults to 0.",
 }
 
-// cardQuery starts the query string shared by the card list tools:
-// trimmed fields, activity-first sorting unless the model chose otherwise,
-// and the page offset.
 func cardQuery(sort, sortDirection string, offset int) url.Values {
 	if sort == "" {
 		sort = "activity"
 	}
-	// newest first only makes sense as the default for activity;
-	// for other sorts, leave LeanKit's default direction unless one was given.
+
 	if sortDirection == "" && sort == "activity" {
 		sortDirection = "DESC"
 	}
@@ -88,8 +83,7 @@ func cardQuery(sort, sortDirection string, offset int) url.Values {
 	if sortDirection != "" {
 		q.Set("sortDirection", sortDirection)
 	}
-	// strconv.Itoa converts an int to its decimal string ("200").
-	// Query values are always strings.
+
 	if offset > 0 {
 		q.Set("offset", strconv.Itoa(offset))
 	}
@@ -99,22 +93,25 @@ func cardQuery(sort, sortDirection string, offset int) url.Values {
 var tools = []tool{
 	{
 		Name:        "check_connection",
+		ReadOnly:    true,
 		Description: "Check the connection with the LeanKit API, ensuring it works and shows the user the API token belongs to. Use when the user asks to test the connection or when other LeanKit tools fail. Summarize the results for the user, removing technical details they probably wouldn't care about. Focus on providing info that proves the configuration is correct and we are connected.",
 		InputSchema: obj{"type": "object", "properties": obj{}},
 		Run: func(args json.RawMessage) (string, error) {
-			return lkGet("/user/me")
+			return lkQuery("/user/me")
 		},
 	},
 	{
 		Name:        "list_boards",
+		ReadOnly:    true,
 		Description: "List the LeanKit AgilePlace boards the user can access with their IDs. Use this first to find a board id for other tools.",
 		InputSchema: obj{"type": "object", "properties": obj{}},
 		Run: func(args json.RawMessage) (string, error) {
-			return lkGet("/board?limit=200")
+			return lkQuery("/board?limit=200")
 		},
 	},
 	{
 		Name:        "get_board",
+		ReadOnly:    true,
 		Description: "Get a LeanKit AgilePlace board by id, including its lanes and their ids. Use list_boards first if you don't know the board ID.",
 		InputSchema: obj{
 			"type": "object",
@@ -133,11 +130,12 @@ var tools = []tool{
 			if err := json.Unmarshal(args, &a); err != nil || a.BoardID == "" {
 				return "", fmt.Errorf("get_board needs a boardId string")
 			}
-			return lkGet("/board/" + url.PathEscape(a.BoardID))
+			return lkQuery("/board/" + url.PathEscape(a.BoardID))
 		},
 	},
 	{
 		Name:        "list_cards",
+		ReadOnly:    true,
 		Description: "List the cards on a LeanKit AgilePlace board, with their ids, titles, and lanes. Use list_boards first if you don't know the board_id." + sortNote,
 		InputSchema: obj{
 			"type": "object",
@@ -165,11 +163,12 @@ var tools = []tool{
 			q := cardQuery(a.Sort, a.SortDirection, a.Offset)
 			q.Set("board", a.BoardID)
 			q.Set("limit", "200")
-			return lkGet("/card?" + q.Encode())
+			return lkQuery("/card?" + q.Encode())
 		},
 	},
 	{
 		Name:        "get_card",
+		ReadOnly:    true,
 		Description: "Get full details of one LeanKit AgilePlace card by id: title, description, lane, asignees, and more. Get the id from list_cards, or from the URL if the user provides it. (the numbers at the end of the URL)",
 		InputSchema: obj{
 			"type": "object",
@@ -188,11 +187,12 @@ var tools = []tool{
 			if err := json.Unmarshal(args, &a); err != nil || a.CardID == "" {
 				return "", fmt.Errorf("get_card needs a cardId string")
 			}
-			return lkGet("/card/" + url.PathEscape(a.CardID))
+			return lkQuery("/card/" + url.PathEscape(a.CardID))
 		},
 	},
 	{
 		Name:        "my_cards",
+		ReadOnly:    true,
 		Description: "List LeanKit AgilePlace cards the user is assigned to or subscribed to, across all boards. Use when the user asks what they're working on or what's on their plate. If pageMeta shows more cards than were returned, call again with offset increased by the number returned to get the next page.",
 		InputSchema: obj{
 			"type": "object",
@@ -211,13 +211,14 @@ var tools = []tool{
 				}
 			}
 			if a.Offset <= 0 {
-				return lkGet("/user/me/card")
+				return lkQuery("/user/me/card")
 			}
-			return lkGet("/user/me/card?offset=" + strconv.Itoa(a.Offset))
+			return lkQuery("/user/me/card?offset=" + strconv.Itoa(a.Offset))
 		},
 	},
 	{
 		Name:        "search_cards",
+		ReadOnly:    true,
 		Description: "Search LeanKit AgilePlace cards by text in their title or external Id. Optionally limit the search to one board if the user provides it. If a user provides a name for a card, you can use this initially to try to find the card to limit API queries, but if you're unable to find it you can also use list_cards to try to identify what card the user intended to find." + sortNote,
 		InputSchema: obj{
 			"type": "object",
@@ -253,11 +254,12 @@ var tools = []tool{
 			if a.BoardID != "" {
 				q.Set("board", a.BoardID)
 			}
-			return lkGet("/card?" + q.Encode())
+			return lkQuery("/card?" + q.Encode())
 		},
 	},
 	{
 		Name:        "get_card_comments",
+		ReadOnly:    true,
 		Description: "Get the comments on a LeanKit AgilePlace card.",
 		InputSchema: obj{
 			"type": "object",
@@ -273,11 +275,12 @@ var tools = []tool{
 			if err := json.Unmarshal(args, &a); err != nil || a.CardID == "" {
 				return "", fmt.Errorf("cardId is required")
 			}
-			return lkGet("/card/" + url.PathEscape(a.CardID) + "/comment")
+			return lkQuery("/card/" + url.PathEscape(a.CardID) + "/comment")
 		},
 	},
 	{
 		Name:        "get_card_history",
+		ReadOnly:    true,
 		Description: "Get the activity history of a LeanKit AgilePlace card: moves between lanes, edits, assignments, who did them, and when. Provide a summary of the history to the user.",
 		InputSchema: obj{
 			"type": "object",
@@ -293,11 +296,12 @@ var tools = []tool{
 			if err := json.Unmarshal(args, &a); err != nil || a.CardID == "" {
 				return "", fmt.Errorf("cardId is required")
 			}
-			return lkGet("/card/" + url.PathEscape(a.CardID) + "/activity")
+			return lkQuery("/card/" + url.PathEscape(a.CardID) + "/activity")
 		},
 	},
 	{
 		Name:        "list_blocked_cards",
+		ReadOnly:    true,
 		Description: "List the blocked cards in the active lanes of a LeanKit AgilePlace board, with the reason each is blocked and its lane. Scans up to 200 cards per call, most recently active first. If scanned + offset is less than totalRecords, more cards remain: call again with offset increased by scanned to check them.",
 		InputSchema: obj{
 			"type": "object",
@@ -321,7 +325,7 @@ var tools = []tool{
 			q.Set("limit", "200")
 			// blocked cards are almost always in active lanes so skipping backlog
 			q.Set("lane_class_types", "active")
-			body, err := lkGet("/card?" + q.Encode())
+			body, err := lkQuery("/card?" + q.Encode())
 			if err != nil {
 				return "", err
 			}
@@ -376,6 +380,7 @@ var tools = []tool{
 	},
 	{
 		Name:        "user_cards",
+		ReadOnly:    true,
 		Description: "List LeanKit AgilePlace cards assigned to a specific user, by user id. Find a user's id in the assignedUsers field of cards in other tools such as get_card, list_cards, search_cards. You can find board's users with get_board which you can use as reference when a user types a name to search for. For the current user's own cards, use my_cards instead." + sortNote,
 		InputSchema: obj{
 			"type": "object",
@@ -413,7 +418,7 @@ var tools = []tool{
 			if a.BoardID != "" {
 				q.Set("board", a.BoardID)
 			}
-			return lkGet("/card?" + q.Encode())
+			return lkQuery("/card?" + q.Encode())
 		},
 	},
 }
@@ -421,26 +426,16 @@ var tools = []tool{
 // reusing a reference to the same client, similar to .NET
 var httpClient = &http.Client{Timeout: 30 * time.Second}
 
-func lkGet(path string) (string, error) {
-	fullURL := "https://" + leankitHost + "/io" + path
-
-	// only fails if url is malformed
-	req, err := http.NewRequest("GET", fullURL, nil)
-	if err != nil {
-		return "", err
-	}
-
+// lkSend is shared between lkQuery and lkCommand
+func lkSend(req *http.Request) (string, error) {
 	req.Header.Set("Authorization", "Bearer "+leankitToken)
 	req.Header.Set("Accept", "application/json")
 
-	// err means no response at all, like dns failure, no network, timeout, etc.
-	// includes if the LEANKIT_HOST is invalid
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return "", err
 	}
 
-	// defer means this gets run when the function hits return, whenever it might do that. kind of like a finally block
 	defer resp.Body.Close()
 
 	data, err := io.ReadAll(resp.Body)
@@ -452,7 +447,41 @@ func lkGet(path string) (string, error) {
 		return "", fmt.Errorf("LeanKit returned %s: %s", resp.Status, data)
 	}
 
+	if len(data) == 0 {
+		return "ok", nil
+	}
+
 	return string(data), nil
+}
+
+// read only commands
+func lkQuery(path string) (string, error) {
+	req, err := http.NewRequest("GET", "https://"+leankitHost+"/io"+path, nil)
+	if err != nil {
+		return "", err
+	}
+	return lkSend(req)
+}
+
+// commands that mutate: put, patch, post
+func lkCommand(method, path string, body any) (string, error) {
+	if leankitReadOnly {
+		return "", fmt.Errorf("The LeanKit AgilePlace MCP server is configured to be read-only mode. (LEANKIT_READ_ONLY=true)")
+	}
+
+	b, err := json.Marshal(body)
+	if err != nil {
+		return "", err
+	}
+
+	req, err := http.NewRequest(method, "https://"+leankitHost+"/io"+path, bytes.NewReader(b))
+	if err != nil {
+		return "", err
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+
+	return lkSend(req)
 }
 
 func send(msg obj) {
@@ -468,6 +497,15 @@ func main() {
 	// Getenv always returns an empty string if its unset, because package vars start as the Go zero value (empty string), so have to assign them now
 	leankitHost = os.Getenv("LEANKIT_HOST")
 	leankitToken = os.Getenv("LEANKIT_TOKEN")
+
+	if v := os.Getenv("LEANKIT_READ_ONLY"); v != "" {
+		ro, err := strconv.ParseBool(v)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "Invalid configuration. LEANKIT_READ_ONLY must be true or false, got:", v)
+			os.Exit(1)
+		}
+		leankitReadOnly = ro
+	}
 
 	if leankitHost == "" || leankitToken == "" {
 		fmt.Fprintln(os.Stderr, "Invalid configuration. LEANKIT_HOST and LEANKIT_TOKEN must be set. View project README for details on configuring.")
@@ -525,10 +563,18 @@ func main() {
 
 		// description for the tools offered and the schema for each
 		case "tools/list":
+			visible := []tool{}
+			for _, t := range tools {
+				if leankitReadOnly && !t.ReadOnly {
+					continue
+				}
+				visible = append(visible, t)
+			}
+
 			send(obj{
 				"id": req.ID,
 				"result": obj{
-					"tools": tools,
+					"tools": visible,
 				},
 			})
 
@@ -546,7 +592,7 @@ func main() {
 			// trying to find tool by the name claude requested
 			var found *tool
 			for i := range tools {
-				if tools[i].Name == p.Name {
+				if tools[i].Name == p.Name && !(leankitReadOnly && !tools[i].ReadOnly) {
 					found = &tools[i]
 					break
 				}
