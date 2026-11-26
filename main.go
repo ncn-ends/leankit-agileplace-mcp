@@ -450,6 +450,66 @@ var tools = []tool{
 			return lkCommand("POST", "/card/"+url.PathEscape(a.CardID)+"/comment", obj{"text": a.Text})
 		},
 	},
+	{
+		Name:        "update_card",
+		Description: "Update fields on a LeanKit AgilePlace card: title, description, size, planned start, planned finish date. Only the fields you pass are changed. Changes are made as the user and are visible to their team. Before calling, show the user the card with a before and after of each field that's changed. Make it explicit if a field that's un-changed, and wait for them to confirm.",
+		InputSchema: obj{
+			"type": "object",
+			"properties": obj{
+				"cardId":        obj{"type": "string", "description": "The card id that will be changed"},
+				"title":         obj{"type": "string", "description": "New card title. Replaces the whole title."},
+				"description":   obj{"type": "string", "description": "New card description. Replaces the whole description; pass an empty string to clear it."},
+				"size":          obj{"type": "integer", "minimum": 0, "description": "New size (story points or similar estimate)"},
+				"plannedStart":  obj{"type": "string", "description": "New planned start date, YYYY-MM-DD"},
+				"plannedFinish": obj{"type": "string", "description": "New planned finish date, YYYY-MM-DD"},
+			},
+			"required": []string{"cardId"},
+		},
+		Run: func(args json.RawMessage) (string, error) {
+			var a struct {
+				CardID        string  `json:"cardId"`
+				Title         *string `json:"title"`
+				Description   *string `json:"description"`
+				Size          *int    `json:"size"`
+				PlannedStart  *string `json:"plannedStart"`
+				PlannedFinish *string `json:"plannedFinish"`
+			}
+			if err := json.Unmarshal(args, &a); err != nil || a.CardID == "" {
+				return "", fmt.Errorf("cardId is required")
+			}
+
+			ops := []obj{}
+
+			set := func(path string, value any) {
+				ops = append(ops, obj{"op": "replace", "path": path, "value": value})
+			}
+
+			if a.Title != nil {
+				if *a.Title == "" {
+					return "", fmt.Errorf("title can't be empty")
+				}
+				set("/title", *a.Title)
+			}
+			if a.Description != nil {
+				set("/description", *a.Description) // "" is allowed: clears it
+			}
+			if a.Size != nil {
+				set("/size", *a.Size)
+			}
+			if a.PlannedStart != nil {
+				set("/plannedStart", *a.PlannedStart)
+			}
+			if a.PlannedFinish != nil {
+				set("/plannedFinish", *a.PlannedFinish)
+			}
+
+			if len(ops) == 0 {
+				return "", fmt.Errorf("nothing to update: pass at least one field to change")
+			}
+
+			return lkCommand("PATCH", "/card/"+url.PathEscape(a.CardID), ops)
+		},
+	},
 }
 
 // reusing a reference to the same client, similar to .NET
