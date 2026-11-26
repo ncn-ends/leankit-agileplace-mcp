@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"time"
 )
 
@@ -37,6 +38,62 @@ type tool struct {
 	InputSchema obj    `json:"inputSchema"`
 	// each tool will decode its own args
 	Run func(args json.RawMessage) (string, error) `json:"-"`
+}
+
+// Fields the card list tools ask LeanKit for. Full card objects are large,
+// and up to 200 of them would fill the model's context. get_card still
+// returns everything.
+const cardListFields = "id,title,lane,assignedUsers,blockedStatus,plannedFinish"
+
+// Appended to the descriptions of tools that take the sort and offset arguments.
+const sortNote = " Results are sorted by most recent activity by default. If the user asks for a different order, use the sort and sortDirection arguments. You can also change the sort yourself when the user can't find something or a different order would find it faster. Results come in pages: pageMeta.totalRecords is the total number of matches. To get the next page, call again with offset increased by the number of cards returned. Don't page through every card unless the user explicitly asks or it's needed to find what they want, and don't mention the sorting or paging unless it's relevant."
+
+// Optional sort arguments shared by the card list tools.
+// "enum" limits the model to the values LeanKit documents.
+var sortProp = obj{
+	"type":        "string",
+	"enum":        []string{"activity", "rank", "title", "header", "type", "board", "status", "plannedStart", "plannedFinish"},
+	"description": "Optional sort order. Defaults to activity (most recently active first).",
+}
+
+var sortDirectionProp = obj{
+	"type":        "string",
+	"enum":        []string{"ASC", "DESC"},
+	"description": "Optional sort direction. Defaults to DESC when sorting by activity.",
+}
+
+// Optional paging argument shared by the card list tools.
+var offsetProp = obj{
+	"type":        "integer",
+	"minimum":     0,
+	"description": "Optional number of cards to skip, for fetching the next page. Defaults to 0.",
+}
+
+// cardQuery starts the query string shared by the card list tools:
+// trimmed fields, activity-first sorting unless the model chose otherwise,
+// and the page offset.
+func cardQuery(sort, sortDirection string, offset int) url.Values {
+	if sort == "" {
+		sort = "activity"
+	}
+	// newest first only makes sense as the default for activity;
+	// for other sorts, leave LeanKit's default direction unless one was given.
+	if sortDirection == "" && sort == "activity" {
+		sortDirection = "DESC"
+	}
+
+	q := url.Values{}
+	q.Set("only", cardListFields)
+	q.Set("sort", sort)
+	if sortDirection != "" {
+		q.Set("sortDirection", sortDirection)
+	}
+	// strconv.Itoa converts an int to its decimal string ("200").
+	// Query values are always strings.
+	if offset > 0 {
+		q.Set("offset", strconv.Itoa(offset))
+	}
+	return q
 }
 
 var tools = []tool{
@@ -81,7 +138,7 @@ var tools = []tool{
 	},
 	{
 		Name:        "list_cards",
-		Description: "List the cards on a LeanKit AgilePlace board, with their ids, titles, and lanes. Use list_boards first if you don't know the board_id.",
+		Description: "List the cards on a LeanKit AgilePlace board, with their ids, titles, and lanes. Use list_boards first if you don't know the board_id." + sortNote,
 		InputSchema: obj{
 			"type": "object",
 			"properties": obj{
@@ -89,17 +146,23 @@ var tools = []tool{
 					"type":        "string",
 					"description": "The board id, from list_boards",
 				},
+				"sort":          sortProp,
+				"sortDirection": sortDirectionProp,
+				"offset":        offsetProp,
 			},
 			"required": []string{"boardId"},
 		},
 		Run: func(args json.RawMessage) (string, error) {
 			var a struct {
-				BoardID string `json:"boardId"`
+				BoardID       string `json:"boardId"`
+				Sort          string `json:"sort"`          // optional
+				SortDirection string `json:"sortDirection"` // optional
+				Offset        int    `json:"offset"`        // optional
 			}
 			if err := json.Unmarshal(args, &a); err != nil || a.BoardID == "" {
 				return "", fmt.Errorf("list_cards needs a boardId string")
 			}
-			q := url.Values{}
+			q := cardQuery(a.Sort, a.SortDirection, a.Offset)
 			q.Set("board", a.BoardID)
 			q.Set("limit", "200")
 			return lkGet("/card?" + q.Encode())
@@ -126,6 +189,231 @@ var tools = []tool{
 				return "", fmt.Errorf("get_card needs a cardId string")
 			}
 			return lkGet("/card/" + url.PathEscape(a.CardID))
+		},
+	},
+	{
+		Name:        "my_cards",
+		Description: "List LeanKit AgilePlace cards the user is assigned to or subscribed to, across all boards. Use when the user asks what they're working on or what's on their plate. If pageMeta shows more cards than were returned, call again with offset increased by the number returned to get the next page.",
+		InputSchema: obj{
+			"type": "object",
+			"properties": obj{
+				"offset": offsetProp,
+			},
+		},
+		Run: func(args json.RawMessage) (string, error) {
+			var a struct {
+				Offset int `json:"offset"` // optional
+			}
+
+			if len(args) > 0 {
+				if err := json.Unmarshal(args, &a); err != nil {
+					return "", fmt.Errorf("invalid arguments: %w", err)
+				}
+			}
+			if a.Offset <= 0 {
+				return lkGet("/user/me/card")
+			}
+			return lkGet("/user/me/card?offset=" + strconv.Itoa(a.Offset))
+		},
+	},
+	{
+		Name:        "search_cards",
+		Description: "Search LeanKit AgilePlace cards by text in their title or external Id. Optionally limit the search to one board if the user provides it. If a user provides a name for a card, you can use this initially to try to find the card to limit API queries, but if you're unable to find it you can also use list_cards to try to identify what card the user intended to find." + sortNote,
+		InputSchema: obj{
+			"type": "object",
+			"properties": obj{
+				"query": obj{
+					"type":        "string",
+					"description": "Text to search for to find the card the user is looking for. The results will return cards that contain this text in the title or external id only, not in the description of the card.",
+				},
+				"boardId": obj{
+					"type":        "string",
+					"description": "optional board id to search within, from list_boards",
+				},
+				"sort":          sortProp,
+				"sortDirection": sortDirectionProp,
+				"offset":        offsetProp,
+			},
+			"required": []string{"query"},
+		},
+		Run: func(args json.RawMessage) (string, error) {
+			var a struct {
+				Query         string `json:"query"`
+				BoardID       string `json:"boardId"`       // optional
+				Sort          string `json:"sort"`          // optional
+				SortDirection string `json:"sortDirection"` // optional
+				Offset        int    `json:"offset"`        // optional
+			}
+			if err := json.Unmarshal(args, &a); err != nil || a.Query == "" {
+				return "", fmt.Errorf("query is required")
+			}
+			q := cardQuery(a.Sort, a.SortDirection, a.Offset)
+			q.Set("search", a.Query)
+			q.Set("limit", "50")
+			if a.BoardID != "" {
+				q.Set("board", a.BoardID)
+			}
+			return lkGet("/card?" + q.Encode())
+		},
+	},
+	{
+		Name:        "get_card_comments",
+		Description: "Get the comments on a LeanKit AgilePlace card.",
+		InputSchema: obj{
+			"type": "object",
+			"properties": obj{
+				"cardId": obj{"type": "string", "description": "The card id"},
+			},
+			"required": []string{"cardId"},
+		},
+		Run: func(args json.RawMessage) (string, error) {
+			var a struct {
+				CardID string `json:"cardId"`
+			}
+			if err := json.Unmarshal(args, &a); err != nil || a.CardID == "" {
+				return "", fmt.Errorf("cardId is required")
+			}
+			return lkGet("/card/" + url.PathEscape(a.CardID) + "/comment")
+		},
+	},
+	{
+		Name:        "get_card_history",
+		Description: "Get the activity history of a LeanKit AgilePlace card: moves between lanes, edits, assignments, who did them, and when. Provide a summary of the history to the user.",
+		InputSchema: obj{
+			"type": "object",
+			"properties": obj{
+				"cardId": obj{"type": "string", "description": "The card id"},
+			},
+			"required": []string{"cardId"},
+		},
+		Run: func(args json.RawMessage) (string, error) {
+			var a struct {
+				CardID string `json:"cardId"`
+			}
+			if err := json.Unmarshal(args, &a); err != nil || a.CardID == "" {
+				return "", fmt.Errorf("cardId is required")
+			}
+			return lkGet("/card/" + url.PathEscape(a.CardID) + "/activity")
+		},
+	},
+	{
+		Name:        "list_blocked_cards",
+		Description: "List the blocked cards in the active lanes of a LeanKit AgilePlace board, with the reason each is blocked and its lane. Scans up to 200 cards per call, most recently active first. If scanned + offset is less than totalRecords, more cards remain: call again with offset increased by scanned to check them.",
+		InputSchema: obj{
+			"type": "object",
+			"properties": obj{
+				"boardId": obj{"type": "string", "description": "The board id, from list_boards"},
+				"offset":  offsetProp,
+			},
+			"required": []string{"boardId"},
+		},
+		Run: func(args json.RawMessage) (string, error) {
+			var a struct {
+				BoardID string `json:"boardId"`
+				Offset  int    `json:"offset"` // optional, 0 if not sent
+			}
+			if err := json.Unmarshal(args, &a); err != nil || a.BoardID == "" {
+				return "", fmt.Errorf("boardId is required")
+			}
+
+			q := cardQuery("", "", a.Offset) // default sort: most recently active first
+			q.Set("board", a.BoardID)
+			q.Set("limit", "200")
+			// blocked cards are almost always in active lanes so skipping backlog
+			q.Set("lane_class_types", "active")
+			body, err := lkGet("/card?" + q.Encode())
+			if err != nil {
+				return "", err
+			}
+
+			// unmarshal ignores json that don't match a field defined so only defining what we need
+			var resp struct {
+				Cards []struct {
+					ID            string `json:"id"`
+					Title         string `json:"title"`
+					BlockedStatus struct {
+						IsBlocked bool   `json:"isBlocked"`
+						Reason    string `json:"reason"`
+					} `json:"blockedStatus"`
+					Lane struct {
+						Title string `json:"title"`
+					} `json:"lane"`
+				} `json:"cards"`
+				PageMeta struct {
+					TotalRecords int `json:"totalRecords"`
+					Offset       int `json:"offset"`
+				} `json:"pageMeta"`
+			}
+			if err := json.Unmarshal([]byte(body), &resp); err != nil {
+				return "", fmt.Errorf("could not read LeanKit's card list: %w", err)
+			}
+
+			blocked := []obj{}
+
+			// discarding index, don't need it
+			for _, c := range resp.Cards {
+				if c.BlockedStatus.IsBlocked {
+					blocked = append(blocked, obj{
+						"id":     c.ID,
+						"title":  c.Title,
+						"lane":   c.Lane.Title,
+						"reason": c.BlockedStatus.Reason,
+					})
+				}
+			}
+
+			out, err := json.Marshal(obj{
+				"blocked":      blocked,
+				"scanned":      len(resp.Cards),
+				"offset":       resp.PageMeta.Offset,
+				"totalRecords": resp.PageMeta.TotalRecords,
+			})
+			if err != nil {
+				return "", err
+			}
+			return string(out), nil
+		},
+	},
+	{
+		Name:        "user_cards",
+		Description: "List LeanKit AgilePlace cards assigned to a specific user, by user id. Find a user's id in the assignedUsers field of cards in other tools such as get_card, list_cards, search_cards. You can find board's users with get_board which you can use as reference when a user types a name to search for. For the current user's own cards, use my_cards instead." + sortNote,
+		InputSchema: obj{
+			"type": "object",
+			"properties": obj{
+				"userId": obj{
+					"type":        "string",
+					"description": "The user's id, from assignedUsers on a card or a board's users",
+				},
+				"boardId": obj{
+					"type":        "string",
+					"description": "Optional board id to limit results to one board, from list_boards",
+				},
+				"sort":          sortProp,
+				"sortDirection": sortDirectionProp,
+				"offset":        offsetProp,
+			},
+			"required": []string{"userId"},
+		},
+		Run: func(args json.RawMessage) (string, error) {
+			var a struct {
+				UserID        string `json:"userId"`
+				BoardID       string `json:"boardId"`       // optional
+				Sort          string `json:"sort"`          // optional
+				SortDirection string `json:"sortDirection"` // optional
+				Offset        int    `json:"offset"`        // optional
+			}
+
+			if err := json.Unmarshal(args, &a); err != nil || a.UserID == "" {
+				return "", fmt.Errorf("userId is required")
+			}
+
+			q := cardQuery(a.Sort, a.SortDirection, a.Offset)
+			q.Set("assignedUserIds", a.UserID)
+			q.Set("limit", "200")
+			if a.BoardID != "" {
+				q.Set("board", a.BoardID)
+			}
+			return lkGet("/card?" + q.Encode())
 		},
 	},
 }
@@ -281,39 +569,6 @@ func main() {
 					"isError": isError,
 				},
 			})
-			// var p struct {
-			// 	Name      string          `json:"name"`
-			// 	Arguments json.RawMessage `json:"arguments"` // each tool decodes its own arguments
-			// }
-			// json.Unmarshal(req.Params, &p)
-			// var text string
-			// isError := false
-
-			// switch p.Name {
-			// case "check_connection":
-			// 	tools["check_connection"].run()
-			// case "list_boards":
-
-			// case "get_board":
-
-			// case "list_cards":
-
-			// case "get_card":
-
-			// default:
-			// 	// Claude tried to run an unknown tool
-			// 	// Need to communicate to model so it understands why it failed
-			// 	text = "unknown tool " + p.Name
-			// 	isError = true
-			// }
-
-			// send(obj{
-			// 	"id": req.ID,
-			// 	"result": obj{
-			// 		"content": []obj{{"type": "text", "text": text}},
-			// 		"isError": isError,
-			// 	},
-			// })
 
 		default:
 			send(obj{
