@@ -10,22 +10,36 @@ build() {
   rm -rf dist
   mkdir -p dist
 
-  local target os arch ext out
-  for target in windows/amd64 windows/arm64 darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
-    os="${target%/*}"
-    arch="${target#*/}"
+  build_one windows amd64 "$version" dist/leankit-agileplace-mcp-windows.exe
+  build_one linux amd64 "$version" dist/leankit-agileplace-mcp-linux
 
-    ext=""
-    if [ "$os" = windows ]; then ext=".exe"; fi
+  # macOS: build both CPU types, then merge them into one universal binary
+  # that runs natively on Apple Silicon and Intel Macs.
+  build_one darwin arm64 "$version" dist/mac-arm64
+  build_one darwin amd64 "$version" dist/mac-amd64
 
-    out="dist/leankit-agileplace-mcp-$os-$arch$ext"
+  local lipo
+  if command -v lipo >/dev/null; then
+    lipo=lipo
+  elif command -v llvm-lipo >/dev/null; then
+    lipo=llvm-lipo
+  else
+    echo "need lipo or llvm-lipo to build the macOS binary (run inside nix develop)" >&2
+    exit 1
+  fi
+  "$lipo" -create -output dist/leankit-agileplace-mcp-macos dist/mac-arm64 dist/mac-amd64
+  rm dist/mac-arm64 dist/mac-amd64
+  echo "built dist/leankit-agileplace-mcp-macos (universal)"
+}
 
-    # avoids using C compiler, so it's a fully static binary that doesn't require anything to be installed
-    GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 \
-      go build -trimpath -ldflags "-s -w -X main.version=$version" -o "$out" .
+build_one() {
+  local os="$1" arch="$2" version="$3" out="$4"
 
-    echo "built $out"
-  done
+  # avoids using C compiler, so it's a fully static binary that doesn't require anything to be installed
+  GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 \
+    go build -trimpath -ldflags "-s -w -X main.version=$version" -o "$out" .
+
+  echo "built $out"
 }
 
 if [ "${1:-}" = build ]; then
