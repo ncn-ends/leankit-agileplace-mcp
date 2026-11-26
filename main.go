@@ -421,6 +421,35 @@ var tools = []tool{
 			return lkQuery("/card?" + q.Encode())
 		},
 	},
+	{
+		Name:        "add_comment",
+		Description: "Add a comment to a LeanKit AgilePlace card. The comment is posted as the user and is visible to their team. Before calling, show the user the exact card (you can find it with the title and id) and comment text, and wait for them to confirm. Provide a link to the card / comment to the user once complete.",
+		InputSchema: obj{
+			"type": "object",
+			"properties": obj{
+				"cardId": obj{
+					"type":        "string",
+					"description": "The card id",
+				},
+				"text": obj{
+					"type":        "string",
+					"description": "The comment text to post",
+				},
+			},
+			"required": []string{"cardId", "text"}, // both are required
+		},
+		Run: func(args json.RawMessage) (string, error) {
+			var a struct {
+				CardID string `json:"cardId"`
+				Text   string `json:"text"`
+			}
+			if err := json.Unmarshal(args, &a); err != nil || a.CardID == "" || a.Text == "" {
+				return "", fmt.Errorf("cardId and text are required")
+			}
+
+			return lkCommand("POST", "/card/"+url.PathEscape(a.CardID)+"/comment", obj{"text": a.Text})
+		},
+	},
 }
 
 // reusing a reference to the same client, similar to .NET
