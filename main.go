@@ -27,18 +27,117 @@ type obj = map[string]any
 
 // comes from env vars, passed when mcp server is registered with `claude mcp add`
 var (
-	leankitHost string // e.g. subdomain.leankit.com
+	leankitHost  string // e.g. subdomain.leankit.com
 	leankitToken string // user personal API token
 )
+
+type tool struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	InputSchema obj    `json:"inputSchema"`
+	// each tool will decode its own args
+	Run func(args json.RawMessage) (string, error) `json:"-"`
+}
+
+var tools = []tool{
+	{
+		Name:        "check_connection",
+		Description: "Check the connection with the LeanKit API, ensuring it works and shows the user the API token belongs to. Use when the user asks to test the connection or when other LeanKit tools fail. Summarize the results for the user, removing technical details they probably wouldn't care about. Focus on providing info that proves the configuration is correct and we are connected.",
+		InputSchema: obj{"type": "object", "properties": obj{}},
+		Run: func(args json.RawMessage) (string, error) {
+			return lkGet("/user/me")
+		},
+	},
+	{
+		Name:        "list_boards",
+		Description: "List the LeanKit AgilePlace boards the user can access with their IDs. Use this first to find a board id for other tools.",
+		InputSchema: obj{"type": "object", "properties": obj{}},
+		Run: func(args json.RawMessage) (string, error) {
+			return lkGet("/board?limit=200")
+		},
+	},
+	{
+		Name:        "get_board",
+		Description: "Get a LeanKit AgilePlace board by id, including its lanes and their ids. Use list_boards first if you don't know the board ID.",
+		InputSchema: obj{
+			"type": "object",
+			"properties": obj{
+				"boardId": obj{
+					"type":        "string",
+					"description": "The board id, from list_boards",
+				},
+			},
+			"required": []string{"boardId"},
+		},
+		Run: func(args json.RawMessage) (string, error) {
+			var a struct {
+				BoardID string `json:"boardId"`
+			}
+			if err := json.Unmarshal(args, &a); err != nil || a.BoardID == "" {
+				return "", fmt.Errorf("get_board needs a boardId string")
+			}
+			return lkGet("/board/" + url.PathEscape(a.BoardID))
+		},
+	},
+	{
+		Name:        "list_cards",
+		Description: "List the cards on a LeanKit AgilePlace board, with their ids, titles, and lanes. Use list_boards first if you don't know the board_id.",
+		InputSchema: obj{
+			"type": "object",
+			"properties": obj{
+				"boardId": obj{
+					"type":        "string",
+					"description": "The board id, from list_boards",
+				},
+			},
+			"required": []string{"boardId"},
+		},
+		Run: func(args json.RawMessage) (string, error) {
+			var a struct {
+				BoardID string `json:"boardId"`
+			}
+			if err := json.Unmarshal(args, &a); err != nil || a.BoardID == "" {
+				return "", fmt.Errorf("list_cards needs a boardId string")
+			}
+			q := url.Values{}
+			q.Set("board", a.BoardID)
+			q.Set("limit", "200")
+			return lkGet("/card?" + q.Encode())
+		},
+	},
+	{
+		Name:        "get_card",
+		Description: "Get full details of one LeanKit AgilePlace card by id: title, description, lane, asignees, and more. Get the id from list_cards, or from the URL if the user provides it. (the numbers at the end of the URL)",
+		InputSchema: obj{
+			"type": "object",
+			"properties": obj{
+				"cardId": obj{
+					"type":        "string",
+					"description": "The card id",
+				},
+			},
+			"required": []string{"cardId"},
+		},
+		Run: func(args json.RawMessage) (string, error) {
+			var a struct {
+				CardID string `json:"cardId"`
+			}
+			if err := json.Unmarshal(args, &a); err != nil || a.CardID == "" {
+				return "", fmt.Errorf("get_card needs a cardId string")
+			}
+			return lkGet("/card/" + url.PathEscape(a.CardID))
+		},
+	},
+}
 
 // reusing a reference to the same client, similar to .NET
 var httpClient = &http.Client{Timeout: 30 * time.Second}
 
 func lkGet(path string) (string, error) {
-	url := "https://" + leankitHost + "/io" + path
+	fullURL := "https://" + leankitHost + "/io" + path
 
 	// only fails if url is malformed
-	req, err := http.NewRequest("GET", url, nil)
+	req, err := http.NewRequest("GET", fullURL, nil)
 	if err != nil {
 		return "", err
 	}
@@ -46,8 +145,8 @@ func lkGet(path string) (string, error) {
 	req.Header.Set("Authorization", "Bearer "+leankitToken)
 	req.Header.Set("Accept", "application/json")
 
-	// err means no response at all, like dns failure, no network, timeout, etc. 
-	// includes if the LEANKIT_HOSTNAME is invalid
+	// err means no response at all, like dns failure, no network, timeout, etc.
+	// includes if the LEANKIT_HOST is invalid
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return "", err
@@ -78,7 +177,7 @@ func send(msg obj) {
 func main() {
 	fmt.Fprintln(os.Stderr, "leankit-agileplace-mcp starting")
 
-	// env vars always exist as the Go zero value (empty string), so have to assign them now
+	// Getenv always returns an empty string if its unset, because package vars start as the Go zero value (empty string), so have to assign them now
 	leankitHost = os.Getenv("LEANKIT_HOST")
 	leankitToken = os.Getenv("LEANKIT_TOKEN")
 
@@ -129,10 +228,10 @@ func main() {
 					"protocolVersion": p.ProtocolVersion,
 					// listing the categories of of features supported. claude then requests tools/list
 					"capabilities": obj{"tools": obj{}},
-					"serverInfo":   obj{"name": "leankit-agileplace", "version": "0.0.0"},
+					"serverInfo":   obj{"name": "leankit-agileplace-mcp", "version": "0.0.0"},
 				},
 			})
-		
+
 		case "ping":
 			send(obj{"id": req.ID, "result": obj{}})
 
@@ -141,161 +240,80 @@ func main() {
 			send(obj{
 				"id": req.ID,
 				"result": obj{
-					// a slice holding 1 obj
-					"tools": []obj{
-						{
-							"name":        "check_connection",
-							"description": "Check the connection with the LeanKit API, ensuring it works and shows the user the API token belongs to. Use when the user asks to test the connection or when other LeanKit tools fail. Summarize the results for the user, removing technical details they probably wouldn't care about. Focus on providing info that proves the configuration is correct and we are connected.",
-							"inputSchema": obj{"type": "object", "properties": obj{}},
-						},
-						{
-							"name": "list_boards",
-							"description": "List the LeanKit AgilePlace boards the user can access with their IDs. Use this first to find a board id for other tools.",
-							"inputSchema": obj{"type": "object", "properties": obj{}},
-						},
-						{
-							"name": "get_board",
-							"description": "Get a LeanKit AgilePlace board by id, including its lanes and their ids. Use list_boards first if you don't know the board ID.",
-							"inputSchema": obj{
-								"type": "object",
-								"properties": obj{
-									"boardId": obj{
-										"type": "string",
-										"description": "The board id, from list_boards",
-									},
-								},
-								"required": []string{"boardId"},
-							},
-						},
-						{
-							"name": "list_cards",
-							"description": "List the cards on a LeanKit AgilePlace board, with their ids, titles, and lanes. Use list_boards first if you don't know the board_id.",
-							"inputSchema": obj{
-								"type": "object",
-								"properties": obj{
-									"boardId": obj{
-										"type": "string",
-										"description": "The board id, from list_boards",
-									},
-								},
-								"required": []string{"boardId"},
-							},
-						},
-						{
-							"name": "get_card",
-							"description": "Get full details of one LeanKit AgilePlace card by id: title, description, lane, asigness, description, and more. Get the id from list_cards, or from the URL if the user provides it. (the numbers at the end of the URL)",
-							"inputSchema": obj{
-								"type": "object",
-								"properties": obj{
-									"cardId": obj{
-										"type": "string",
-										"description": "The card id",
-									},
-								},
-								"required": []string{"cardId"},
-							},
-						},
-					},
+					"tools": tools,
 				},
 			})
 
 		case "tools/call":
 			var p struct {
-				Name string `json:"name"`
-				Arguments json.RawMessage `json:"arguments"` // each tool decodes its own arguments
+				Name      string          `json:"name"`
+				Arguments json.RawMessage `json:"arguments"`
 			}
+
 			json.Unmarshal(req.Params, &p)
+
 			var text string
 			isError := false
 
-			switch p.Name {
-			case "check_connection":
-				body, err := lkGet("/user/me")
-				if err != nil {
-					text = "Leankit connection failed: " + err.Error()
-					isError = true
-				} else {
-					text = body
-				}
-			case "list_boards": 
-				body, err := lkGet("/board?limit=200")
-				if err != nil {
-					text = "Listing boards failed: " + err.Error()
-					isError = true
-				} else {
-					text = body
-				}
-			case "get_board": 
-				var args struct {
-					BoardID string `json:"boardId"`
-				}
-
-				if err := json.Unmarshal(p.Arguments, &args); err != nil || args.BoardID == "" {
-					text = "get_board needs a boardId string"
-					isError = true
+			// trying to find tool by the name claude requested
+			var found *tool
+			for i := range tools {
+				if tools[i].Name == p.Name {
+					found = &tools[i]
 					break
 				}
+			}
 
-				body, err := lkGet("/board/" + url.PathEscape(args.BoardID))
-				if err != nil {
-					text = "Getting board failed: " + err.Error()
-					isError = true
-				} else {
-					text = body
-				}
-			case "list_cards":
-				var args struct {
-					BoardID string `json:"boardId"`
-				}
-
-				if err := json.Unmarshal(p.Arguments, &args); err != nil || args.BoardID == "" {
-					text = "list_cards needs a boardId string"
-					isError = true
-					break
-				}
-
-				q := url.Values{}
-				q.Set("board", args.BoardID)
-				q.Set("limit", "200")
-
-				body, err := lkGet("/card?" + q.Encode())
-				if err != nil {
-					text = "Listing cards failed: " + err.Error()
-					isError = true
-				} else {
-					text = body
-				}
-			case "get_card":
-				var args struct {
-					CardID string `json:"cardId"`
-				}
-				if err := json.Unmarshal(p.Arguments, &args); err != nil || args.CardID == "" {
-					text = "get_card needs a cardId string"
-					isError = true
-					break
-				}
-
-				body, err := lkGet("/card/" + url.PathEscape(args.CardID))
-				if err != nil {
-					text = "Getting card failed: " + err.Error()
-					isError = true
-				} else {
-					text = body
-				}
-			default:
-				// Claude tried to run an unknown tool
-				// Need to communicate to model so it understands why it failed
+			if found == nil {
 				text = "unknown tool " + p.Name
 				isError = true
+			} else if body, err := found.Run(p.Arguments); err != nil {
+				text = p.Name + " failed: " + err.Error()
+				isError = true
+			} else {
+				text = body
 			}
 
 			send(obj{
 				"id": req.ID,
 				"result": obj{
-					"content": []obj{obj{"type": "text", "text": text}},
+					"content": []obj{{"type": "text", "text": text}},
 					"isError": isError,
 				},
 			})
+			// var p struct {
+			// 	Name      string          `json:"name"`
+			// 	Arguments json.RawMessage `json:"arguments"` // each tool decodes its own arguments
+			// }
+			// json.Unmarshal(req.Params, &p)
+			// var text string
+			// isError := false
+
+			// switch p.Name {
+			// case "check_connection":
+			// 	tools["check_connection"].run()
+			// case "list_boards":
+
+			// case "get_board":
+
+			// case "list_cards":
+
+			// case "get_card":
+
+			// default:
+			// 	// Claude tried to run an unknown tool
+			// 	// Need to communicate to model so it understands why it failed
+			// 	text = "unknown tool " + p.Name
+			// 	isError = true
+			// }
+
+			// send(obj{
+			// 	"id": req.ID,
+			// 	"result": obj{
+			// 		"content": []obj{{"type": "text", "text": text}},
+			// 		"isError": isError,
+			// 	},
+			// })
 
 		default:
 			send(obj{
@@ -307,10 +325,10 @@ func main() {
 			})
 
 		}
+	}
 
-		if err := scanner.Err(); err != nil {
-			fmt.Fprintln(os.Stderr, "stdin error:", err)
-			os.Exit(1)
-		}
+	if err := scanner.Err(); err != nil {
+		fmt.Fprintln(os.Stderr, "stdin error:", err)
+		os.Exit(1)
 	}
 }
