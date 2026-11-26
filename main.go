@@ -23,6 +23,11 @@ type request struct {
 	Params json.RawMessage `json:"params"`
 }
 
+// you can modify Go variables with ldflags flag 
+// if it's not provided, then working on it locally, so we call this version dev
+// must be a var, not a const, or it cant be set in cli flags
+var version = "dev"
+
 // type alias for a dictionary with string keys and values of any type
 // similar to js object literals
 type obj = map[string]any
@@ -581,7 +586,7 @@ func send(msg obj) {
 }
 
 func main() {
-	fmt.Fprintln(os.Stderr, "leankit-agileplace-mcp starting")
+	fmt.Fprintln(os.Stderr, "leankit-agileplace-mcp", version, "starting")
 
 	// Getenv always returns an empty string if its unset, because package vars start as the Go zero value (empty string), so have to assign them now
 	leankitHost = os.Getenv("LEANKIT_HOST")
@@ -643,7 +648,7 @@ func main() {
 					"protocolVersion": p.ProtocolVersion,
 					// listing the categories of of features supported. claude then requests tools/list
 					"capabilities": obj{"tools": obj{}},
-					"serverInfo":   obj{"name": "leankit-agileplace-mcp", "version": "0.0.0"},
+					"serverInfo":   obj{"name": "leankit-agileplace-mcp", "version": version},
 				},
 			})
 
