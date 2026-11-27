@@ -562,6 +562,73 @@ var tools = []tool{
 			})
 		},
 	},
+	{
+		Name:        "find_user",
+		ReadOnly:    true,
+		Description: "Find LeanKit AgilePlace users by name, username or email address, and get their user ids. Use this when the user refers to a person by name.",
+		InputSchema: obj{
+			"type": "object",
+			"properties": obj{
+				"query": obj{"type": "string", "description": "Part of the person's name, username or email address"},
+			},
+			"required": []string{"query"},
+		},
+		Run: func(args json.RawMessage) (string, error) {
+			var a struct {
+				Query string `json:"query"`
+			}
+			if err := json.Unmarshal(args, &a); err != nil || a.Query == "" {
+				return "", fmt.Errorf("query is required")
+			}
+			q := url.Values{}
+			q.Set("search", a.Query)
+			q.Set("limit", "20")
+			return lkQuery("/user?" + q.Encode())
+		},
+	},
+	{
+		Name:        "assign_card",
+		Description: "Assign users to a LeanKit AgilePlace card, or unassign them. Before calling, show the user the card and the names of of the people being assigned or unassigned, and wait for them to confirm.",
+		InputSchema: obj{
+			"type": "object",
+			"properties": obj{
+				"cardId": obj{"type": "string", "description": "The card id where assignees will change"},
+				"assign": obj{
+					"type":        "array",
+					"items":       obj{"type": "string"},
+					"description": "User ids to assign to the card",
+				},
+				"unassign": obj{
+					"type":        "array",
+					"items":       obj{"type": "string"},
+					"description": "User ids to unassign to the card",
+				},
+			},
+			"required": []string{"cardId"},
+		},
+		Run: func(args json.RawMessage) (string, error) {
+			var a struct {
+				CardID   string   `json:"cardId"`
+				Assign   []string `json:"assign"`
+				Unassign []string `json:"unassign"`
+			}
+			if err := json.Unmarshal(args, &a); err != nil || a.CardID == "" {
+				return "", fmt.Errorf("cardId is required")
+			}
+			if len(a.Assign) == 0 && len(a.Unassign) == 0 {
+				return "", fmt.Errorf("pass at least one user id in assign or unassign")
+			}
+
+			body := obj{"cardIds": []string{a.CardID}}
+			if len(a.Assign) > 0 {
+				body["userIdsToAssign"] = a.Assign
+			}
+			if len(a.Unassign) > 0 {
+				body["userIdsToUnassign"] = a.Unassign
+			}
+			return lkCommand("POST", "/card/assign", body)
+		},
+	},
 }
 
 // reusing a reference to the same client, similar to .NET
