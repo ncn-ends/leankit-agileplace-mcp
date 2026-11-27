@@ -23,7 +23,7 @@ type request struct {
 	Params json.RawMessage `json:"params"`
 }
 
-// you can modify Go variables with ldflags flag 
+// you can modify Go variables with ldflags flag
 // if it's not provided, then working on it locally, so we call this version dev
 // must be a var, not a const, or it cant be set in cli flags
 var version = "dev"
@@ -513,6 +513,53 @@ var tools = []tool{
 			}
 
 			return lkCommand("PATCH", "/card/"+url.PathEscape(a.CardID), ops)
+		},
+	},
+	{
+		Name:        "list_lanes",
+		ReadOnly:    true,
+		Description: "List the lanes on a LeanKit AgilePlace board that will hold cards with their ids. Each lane has a title and an expandedTitle showing its full path (parent:child), which tells apart lanes with the same name. It is likely that multiple lanes have the same name, but the full path distinguishes them.",
+		InputSchema: obj{
+			"type": "object",
+			"properties": obj{
+				"boardId": obj{"type": "string", "description": "The board id to show lanes of"},
+			},
+			"required": []string{"boardId"},
+		},
+		Run: func(args json.RawMessage) (string, error) {
+			var a struct {
+				BoardID string `json:"boardId"`
+			}
+			if err := json.Unmarshal(args, &a); err != nil || a.BoardID == "" {
+				return "", fmt.Errorf("boardId is required")
+			}
+
+			return lkQuery("/board/" + url.PathEscape(a.BoardID) + "/leafLanes")
+		},
+	},
+	{
+		Name:        "move_card",
+		Description: "Move a LeanKit AgilePlace card to another lane. Get lane ids from list_lanes. Be sure to understand the right lane using expandedTitle, or ask the user if it could be ambiguous even with the context provided. Show the user the card and the destination lane's expandedTitle and wait for them to confirm.",
+		InputSchema: obj{
+			"type": "object",
+			"properties": obj{
+				"cardId": obj{"type": "string", "description": "The card id that should be moved"},
+				"laneId": obj{"type": "string", "description": "The destination lane id that the card should move to"},
+			},
+			"required": []string{"cardId", "laneId"},
+		},
+		Run: func(args json.RawMessage) (string, error) {
+			var a struct {
+				CardID string `json:"cardId"`
+				LaneID string `json:"laneId"`
+			}
+			if err := json.Unmarshal(args, &a); err != nil || a.CardID == "" || a.LaneID == "" {
+				return "", fmt.Errorf("cardId and laneId are required")
+			}
+			return lkCommand("POST", "/card/move", obj{
+				"cardIds":     []string{a.CardID},
+				"destination": obj{"laneId": a.LaneID},
+			})
 		},
 	},
 }
