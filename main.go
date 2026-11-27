@@ -629,6 +629,62 @@ var tools = []tool{
 			return lkCommand("POST", "/card/assign", body)
 		},
 	},
+	{
+		Name:        "create_card",
+		Description: "Create a new LeanKit AgilePlace card. Before calling, check with search_cards that a similar card doesn't already exist. Before calling, show the user the title, the destination lane's expandedTitle (from list_lanes) and any other fields, and wait for them to confirm. To assign people, use assign_card with the new card's id afterwards. Prompt the user for more info, providing them with an example of what they might intend, if you think they should provide more info. Prompt the user ensuring they don't want a description if they don't provide one, and provide them an example while asking.",
+		InputSchema: obj{
+			"type": "object",
+			"properties": obj{
+				"laneId":        obj{"type": "string", "description": "Lane to create the card in, from list_lanes. Preferred over boardId. If the user hasn't provided a lane, prompt them to provide one."},
+				"title":         obj{"type": "string", "description": "The card title"},
+				"description":   obj{"type": "string", "description": "Optional card description, usually detailing what's required for the card to be complete. Prompt the user ensuring they don't want a description if they don't provide one, and provide them an example while asking."},
+				"size":          obj{"type": "integer", "minimum": 0, "description": "Optional size (story points or similar estimate)"},
+				"plannedStart":  obj{"type": "string", "description": "Optional planned start date, YYYY-MM-DD"},
+				"plannedFinish": obj{"type": "string", "description": "Optional planned finish date, YYYY-MM-DD"},
+			},
+			"required": []string{"title"},
+		},
+		Run: func(args json.RawMessage) (string, error) {
+			// go zero values are fine, it'll be as if they weren't provided
+			var a struct {
+				LaneID        string `json:"laneId"`
+				BoardID       string `json:"boardId"`
+				Title         string `json:"title"`
+				Description   string `json:"description"`
+				Size          int    `json:"size"`
+				PlannedStart  string `json:"plannedStart"`
+				PlannedFinish string `json:"plannedFinish"`
+			}
+			if err := json.Unmarshal(args, &a); err != nil || a.Title == "" {
+				return "", fmt.Errorf("title is required")
+			}
+
+			var destination obj
+			switch {
+			case a.LaneID != "":
+				destination = obj{"laneId": a.LaneID}
+			case a.BoardID != "":
+				destination = obj{"boardId": a.BoardID}
+			default:
+				return "", fmt.Errorf("laneId or boardId is required")
+			}
+
+			body := obj{"destination": destination, "title": a.Title}
+			if a.Description != "" {
+				body["description"] = a.Description
+			}
+			if a.Size > 0 {
+				body["size"] = a.Size
+			}
+			if a.PlannedStart != "" {
+				body["plannedStart"] = a.PlannedStart
+			}
+			if a.PlannedFinish != "" {
+				body["plannedFinish"] = a.PlannedFinish
+			}
+			return lkCommand("POST", "/card", body)
+		},
+	},
 }
 
 // reusing a reference to the same client, similar to .NET
