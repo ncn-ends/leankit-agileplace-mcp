@@ -141,13 +141,17 @@ var tools = []tool{
 	{
 		Name:        "list_cards",
 		ReadOnly:    true,
-		Description: "List the cards on a LeanKit AgilePlace board, with their ids, titles, and lanes. Use list_boards first if you don't know the board_id." + sortNote,
+		Description: "List the cards on a LeanKit AgilePlace board, with their ids, titles, and lanes. Use list_boards first if you don't know the board_id. Use since to answer questions like \"what changed this week\"." + sortNote,
 		InputSchema: obj{
 			"type": "object",
 			"properties": obj{
 				"boardId": obj{
 					"type":        "string",
 					"description": "The board id, from list_boards",
+				},
+				"since": obj{
+					"type":        "string",
+					"description": "Optional. Only return cards updated after this date/time, ISO 8601 (e.g. 2026-11-23 or 2026-11-23T09:00:00Z)",
 				},
 				"sort":          sortProp,
 				"sortDirection": sortDirectionProp,
@@ -158,6 +162,7 @@ var tools = []tool{
 		Run: func(args json.RawMessage) (string, error) {
 			var a struct {
 				BoardID       string `json:"boardId"`
+				Since         string `json:"since"`         // optional
 				Sort          string `json:"sort"`          // optional
 				SortDirection string `json:"sortDirection"` // optional
 				Offset        int    `json:"offset"`        // optional
@@ -167,6 +172,9 @@ var tools = []tool{
 			}
 			q := cardQuery(a.Sort, a.SortDirection, a.Offset)
 			q.Set("board", a.BoardID)
+			if a.Since != "" {
+				q.Set("since", a.Since)
+			}
 			q.Set("limit", "200")
 			return lkQuery("/card?" + q.Encode())
 		},
@@ -631,7 +639,7 @@ var tools = []tool{
 	},
 	{
 		Name:        "create_card",
-		Description: "Create a new LeanKit AgilePlace card. Before calling, check with search_cards that a similar card doesn't already exist. Before calling, show the user the title, the destination lane's expandedTitle (from list_lanes) and any other fields, and wait for them to confirm. To assign people, use assign_card with the new card's id afterwards. Prompt the user for more info, providing them with an example of what they might intend, if you think they should provide more info. Prompt the user ensuring they don't want a description if they don't provide one, and provide them an example while asking.",
+		Description: "Create a new LeanKit AgilePlace card. Before calling, check with search_cards that a similar card doesn't already exist. Before calling, show the user the title, the destination lane's expandedTitle (from list_lanes) and any other fields, and wait for them to confirm. To assign people, use assign_card with the new card's id afterwards. Prompt the user for more info, providing them with an example of what they might intend, if you think they should provide more info. Prompt the user ensuring they don't want a description if they don't provide one, and provide them an example while asking. Prompt the user for card size before creating the card if they don't provide one, and remind them of any other optional fields that weren't provided.",
 		InputSchema: obj{
 			"type": "object",
 			"properties": obj{
@@ -683,6 +691,208 @@ var tools = []tool{
 				body["plannedFinish"] = a.PlannedFinish
 			}
 			return lkCommand("POST", "/card", body)
+		},
+	},
+	{
+		Name:        "get_card_tasks",
+		ReadOnly:    true,
+		Description: "Get the task cards (might also be referred to as checklist items) on a LeanKit AgilePlace card. This will be in Tasks in the UI. Provides each task's title, lane and whether it's done.",
+		InputSchema: obj{
+			"type": "object",
+			"properties": obj{
+				"cardId": obj{"type": "string", "description": "The card id to get tasks of"},
+				"offset": offsetProp,
+			},
+			"required": []string{"cardId"},
+		},
+		Run: func(args json.RawMessage) (string, error) {
+			var a struct {
+				CardID string `json:"cardId"`
+				Offset int    `json:"offset"`
+			}
+			if err := json.Unmarshal(args, &a); err != nil || a.CardID == "" {
+				return "", fmt.Errorf("cardId is required")
+			}
+			q := url.Values{}
+			q.Set("limit", "100")
+			if a.Offset > 0 {
+				q.Set("offset", strconv.Itoa(a.Offset))
+			}
+			return lkQuery("/card/" + url.PathEscape(a.CardID) + "/tasks?" + q.Encode())
+		},
+	},
+	{
+		Name:        "add_task",
+		Description: "Add a task card to a LeanKit AgilePlace card. Can also be called a checklist item. It gets placed at the end of the taskboard's To Do lane. Before calling, show the user the parent card (title and id) and the task title, and wait for them to confirm. If a description isn't provided, confirm with the user that they don't want tone, and provide a suggestion while you do so.",
+		InputSchema: obj{
+			"type": "object",
+			"properties": obj{
+				"cardId":      obj{"type": "string", "description": "The parent card that the task will be added to"},
+				"title":       obj{"type": "string", "description": "The title of the task being added"},
+				"description": obj{"type": "string", "description": "Optional task description"},
+			},
+			"required": []string{"cardId", "title"},
+		},
+		Run: func(args json.RawMessage) (string, error) {
+			var a struct {
+				CardID      string `json:"cardId"`
+				Title       string `json:"title"`
+				Description string `json:"description"`
+			}
+			if err := json.Unmarshal(args, &a); err != nil || a.CardID == "" || a.Title == "" {
+				return "", fmt.Errorf("cardId and title are required")
+			}
+			body := obj{
+				"destination": obj{"cardId": a.CardID},
+				"title":       a.Title,
+			}
+			if a.Description != "" {
+				body["description"] = a.Description
+			}
+			return lkCommand("POST", "/card", body)
+		},
+	},
+	{
+		Name:        "get_card_connections",
+		ReadOnly:    true,
+		Description: "Get a LeanKit AgilePlace card's connected cards: its parents (what it's part of) and its children (what it's broken down into). The parent can also be called an epic, and the children can also be called stories.",
+		InputSchema: obj{
+			"type": "object",
+			"properties": obj{
+				"cardId": obj{"type": "string", "description": "The card id to find connections for"},
+			},
+			"required": []string{"cardId"},
+		},
+		Run: func(args json.RawMessage) (string, error) {
+			var a struct {
+				CardID string `json:"cardId"`
+			}
+			if err := json.Unmarshal(args, &a); err != nil || a.CardID == "" {
+				return "", fmt.Errorf("cardId is required")
+			}
+			base := "/card/" + url.PathEscape(a.CardID) + "/connection/"
+
+			parents, err := lkQuery(base + "parents?limit=100")
+			if err != nil {
+				return "", fmt.Errorf("getting parents: %w", err)
+			}
+			children, err := lkQuery(base + "children?limit=100")
+			if err != nil {
+				return "", fmt.Errorf("getting children: %w", err)
+			}
+
+			out, err := json.Marshal(obj{
+				"parents":  json.RawMessage(parents),
+				"children": json.RawMessage(children),
+			})
+			if err != nil {
+				return "", err
+			}
+			return string(out), nil
+		},
+	},
+	{
+		Name:        "connect_cards",
+		Description: "Connect a LeanKit AgilePlace card to parent or child cards. Parents can also be called epics, and child cards can also be called stories. Before calling, show the user the card and the cards it will be connected to (titles and ids, and which are parents vs children), and wait for them to confirm.",
+		InputSchema: obj{
+			"type": "object",
+			"properties": obj{
+				"cardId": obj{"type": "string", "description": "The card to connect to other cards. The children and parents will be connected to this card."},
+				"children": obj{
+					"type":        "array",
+					"items":       obj{"type": "string"},
+					"description": "Card ids to connect as children of cardId. These cards can also be called stories.",
+				},
+				"parents": obj{
+					"type":        "array",
+					"items":       obj{"type": "string"},
+					"description": "Card ids to connect as parents of cardId. These cards can also be called epics.",
+				},
+			},
+			"required": []string{"cardId"},
+		},
+		Run: func(args json.RawMessage) (string, error) {
+			var a struct {
+				CardID   string   `json:"cardId"`
+				Children []string `json:"children"`
+				Parents  []string `json:"parents"`
+			}
+			if err := json.Unmarshal(args, &a); err != nil || a.CardID == "" {
+				return "", fmt.Errorf("cardId is required")
+			}
+			if len(a.Children) == 0 && len(a.Parents) == 0 {
+				return "", fmt.Errorf("pass at least one card id in children or parents")
+			}
+			connections := obj{}
+			if len(a.Children) > 0 {
+				connections["children"] = a.Children
+			}
+			if len(a.Parents) > 0 {
+				connections["parents"] = a.Parents
+			}
+			return lkCommand("POST", "/card/connections", obj{
+				"cardIds":     []string{a.CardID},
+				"connections": connections,
+			})
+		},
+	},
+	{
+		Name:        "edit_comment",
+		Description: "Replace the text of a comment on a LeanKit AgilePlace card. Only edit comments the user wrote (createdBy matches the user from check_connection). Before calling, show the user the current and new text and wait for them to confirm.",
+		InputSchema: obj{
+			"type": "object",
+			"properties": obj{
+				"cardId":    obj{"type": "string", "description": "The card the comment is on"},
+				"commentId": obj{"type": "string", "description": "The comment id"},
+				"text":      obj{"type": "string", "description": "The new comment text, replacing the old text entirely"},
+			},
+			"required": []string{"cardId", "commentId", "text"},
+		},
+		Run: func(args json.RawMessage) (string, error) {
+			var a struct {
+				CardID    string `json:"cardId"`
+				CommentID string `json:"commentId"`
+				Text      string `json:"text"`
+			}
+			if err := json.Unmarshal(args, &a); err != nil || a.CardID == "" || a.CommentID == "" || a.Text == "" {
+				return "", fmt.Errorf("cardId, commentId and text are required")
+			}
+			path := "/card/" + url.PathEscape(a.CardID) + "/comment/" + url.PathEscape(a.CommentID)
+			return lkCommand("PUT", path, obj{"text": a.Text})
+		},
+	},
+	{
+		Name:        "set_card_blocked",
+		Description: "Block a LeanKit AgilePlace card with a reason, or unblock it. Before calling, show the user the card (title and id) and the change (blocked with reason, or unblocked), and wait for them to confirm.",
+		InputSchema: obj{
+			"type": "object",
+			"properties": obj{
+				"cardId":  obj{"type": "string", "description": "The card id to change blocked status"},
+				"blocked": obj{"type": "boolean", "description": "true to block the card, false to unblock it"},
+				"reason":  obj{"type": "string", "description": "Why the card is blocked. Required when blocking."},
+			},
+			"required": []string{"cardId", "blocked"},
+		},
+		Run: func(args json.RawMessage) (string, error) {
+			var a struct {
+				CardID  string `json:"cardId"`
+				Blocked *bool  `json:"blocked"` 
+				Reason  string `json:"reason"`
+			}
+			if err := json.Unmarshal(args, &a); err != nil || a.CardID == "" || a.Blocked == nil {
+				return "", fmt.Errorf("cardId and blocked are required")
+			}
+
+			ops := []obj{{"op": "replace", "path": "/isBlocked", "value": *a.Blocked}}
+			if *a.Blocked {
+				if a.Reason == "" {
+					return "", fmt.Errorf("reason is required when blocking a card")
+				}
+				ops = append(ops, obj{"op": "replace", "path": "/blockReason", "value": a.Reason})
+			} else if a.Reason != "" {
+				ops = append(ops, obj{"op": "replace", "path": "/blockReason", "value": a.Reason})
+			}
+			return lkCommand("PATCH", "/card/"+url.PathEscape(a.CardID), ops)
 		},
 	},
 }
