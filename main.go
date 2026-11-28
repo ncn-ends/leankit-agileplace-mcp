@@ -50,6 +50,8 @@ type tool struct {
 	// Zero value false = treated as a write tool, so it's hidden when
 	// LEANKIT_READ_ONLY=true. Forgetting to set it fails safe.
 	ReadOnly bool `json:"-"`
+	// omitempty means leave the key out of json when the value is empty/nil
+	Annotations obj `json:"annotations,omitempty"`
 }
 
 const cardListFields = "id,title,lane,assignedUsers,blockedStatus,plannedFinish"
@@ -978,6 +980,11 @@ func cleanHost(h string) string {
 }
 
 func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-v") {
+		fmt.Println(version)
+		return
+	}
+
 	fmt.Fprintln(os.Stderr, "leankit-agileplace-mcp", version, "starting")
 
 	// Getenv always returns an empty string if its unset, because package vars start as the Go zero value (empty string), so have to assign them now
@@ -1034,6 +1041,8 @@ func main() {
 			// decoding raw params into p. if it fails, the field stays ""
 			json.Unmarshal(req.Params, &p)
 
+			const serverInstructions = `This server reads and updates LeanKit AgilePlace boards as the user who owns the API token. Before any tool that changes data, emphasize to the user exactly what will change and wait for them to confirm, while providing additional context as needed. Provide suggestions if it seems something might be useful to change or do in addition. Wait for the user to confirm before making any changes. When the user uses a name as a person, use find_user to get their id. When they name a lane, use list_lanes and match on expandedTitle. If there is ever any ambiguity, ask the user to confirm and then remember what they replied with. A user may refer to cards as stories, and parent cards as epics. Remember their usage of these terms. Before create_card, use search_cards to check a similar card doesn't already exist. Keep answers easy to understand and read quickly: summarize results instead of repeating raw JSON.`
+
 			send(obj{
 				"id": req.ID,
 				"result": obj{
@@ -1041,6 +1050,7 @@ func main() {
 					// listing the categories of of features supported. claude then requests tools/list
 					"capabilities": obj{"tools": obj{}},
 					"serverInfo":   obj{"name": "leankit-agileplace-mcp", "version": version},
+					"instructions": serverInstructions,
 				},
 			})
 
@@ -1053,6 +1063,10 @@ func main() {
 			for _, t := range tools {
 				if leankitReadOnly && !t.ReadOnly {
 					continue
+				}
+				t.Annotations = obj{
+					"readOnlyHint":  t.ReadOnly,
+					"openWorldHint": true,
 				}
 				visible = append(visible, t)
 			}

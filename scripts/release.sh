@@ -30,6 +30,19 @@ build() {
   "$lipo" -create -output dist/leankit-agileplace-mcp-macos dist/mac-arm64 dist/mac-amd64
   rm dist/mac-arm64 dist/mac-amd64
   echo "built dist/leankit-agileplace-mcp-macos (universal)"
+
+  # SHA-256 of each binary. cd into dist so the file names in checksums.txt
+  # are bare (leankit-agileplace-mcp-linux, not dist/leankit-agileplace-mcp-linux).
+  # Linux has sha256sum; macOS (the CI runner) has shasum. Both print the same format.
+  (
+    cd dist
+    if command -v sha256sum >/dev/null; then
+      sha256sum leankit-agileplace-mcp-* > checksums.txt
+    else
+      shasum -a 256 leankit-agileplace-mcp-* > checksums.txt
+    fi
+  )
+  echo "wrote dist/checksums.txt"
 }
 
 build_one() {
@@ -77,11 +90,11 @@ echo "Created tag $next."
 read -r -p "Push master and $next to GitHub now? This starts the release build. [y/N] " answer
 case "$answer" in
   y | Y | yes)
-    git push origin master "$next"
+    git push --atomic origin master "$next"
     echo "Pushed. Watch the build under the repo's Actions tab."
     ;;
   *)
-    echo "Not pushed. Push later with:  git push origin master $next"
+    echo "Not pushed. Push later with:  git push --atomic origin master $next"
     echo "Or undo the tag with:         git tag -d $next"
     ;;
 esac
