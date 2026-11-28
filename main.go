@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -876,7 +877,7 @@ var tools = []tool{
 		Run: func(args json.RawMessage) (string, error) {
 			var a struct {
 				CardID  string `json:"cardId"`
-				Blocked *bool  `json:"blocked"` 
+				Blocked *bool  `json:"blocked"`
 				Reason  string `json:"reason"`
 			}
 			if err := json.Unmarshal(args, &a); err != nil || a.CardID == "" || a.Blocked == nil {
@@ -965,11 +966,22 @@ func send(msg obj) {
 	json.NewEncoder(os.Stdout).Encode(msg)
 }
 
+// cleanHost accepts LEANKIT_HOST however it was pasted and returns just the
+// host: "https://acme.leankit.com/io/ " → "acme.leankit.com".
+func cleanHost(h string) string {
+	h = strings.TrimSpace(h)
+	h = strings.TrimPrefix(h, "https://")
+	h = strings.TrimPrefix(h, "http://")
+	h = strings.TrimRight(h, "/")
+	h = strings.TrimSuffix(h, "/io")
+	return h
+}
+
 func main() {
 	fmt.Fprintln(os.Stderr, "leankit-agileplace-mcp", version, "starting")
 
 	// Getenv always returns an empty string if its unset, because package vars start as the Go zero value (empty string), so have to assign them now
-	leankitHost = os.Getenv("LEANKIT_HOST")
+	leankitHost = cleanHost(os.Getenv("LEANKIT_HOST"))
 	leankitToken = os.Getenv("LEANKIT_TOKEN")
 
 	if v := os.Getenv("LEANKIT_READ_ONLY"); v != "" {
