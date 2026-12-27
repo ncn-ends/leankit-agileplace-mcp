@@ -69,6 +69,7 @@ You don't need to use these tools directly, Claude will use these to answer anyt
 | `list_boards`          | Read  | List the boards you can access                                               |
 | `get_board`            | Read  | Get a board, including its lanes                                             |
 | `list_lanes`           | Read  | List a board's lanes that can hold cards                                     |
+| `list_card_types`      | Read  | List a board's card types (Story, Defect, ...) with their ids                |
 | `lane_counts`          | Read  | Card count and total size per lane                                           |
 | `list_cards`           | Read  | List the cards on a board, with sorting, paging and a "changed since" filter |
 | `list_blocked_cards`   | Read  | List the blocked cards on a board, with reasons                              |
@@ -83,11 +84,11 @@ You don't need to use these tools directly, Claude will use these to answer anyt
 | `get_card_connections` | Read  | Get a card's parent and child cards                                          |
 | `add_comment`          | Write | Add a comment to a card                                                      |
 | `edit_comment`         | Write | Edit the text of a comment                                                   |
-| `update_card`          | Write | Update a card's title, description, size or dates                            |
+| `update_card`          | Write | Update a card's title, description, type, size or dates                      |
 | `move_card`            | Write | Move a card to another lane                                                  |
 | `assign_card`          | Write | Assign or unassign users on a card                                           |
 | `set_card_blocked`     | Write | Block a card with a reason, or unblock it                                    |
-| `create_card`          | Write | Create a card in a lane or on a board                                        |
+| `create_card`          | Write | Create a card in a lane or on a board, optionally with a card type           |
 | `add_task`             | Write | Add a task to a card's taskboard                                             |
 | `connect_cards`        | Write | Connect cards as parents or children                                         |
 

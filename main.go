@@ -468,13 +468,14 @@ var tools = []tool{
 	},
 	{
 		Name:        "update_card",
-		Description: "Update fields on a LeanKit AgilePlace card: title, description, size, planned start, planned finish date. Only the fields you pass are changed. Changes are made as the user and are visible to their team. Before calling, show the user the card with a before and after of each field that's changed. Make it explicit if a field that's un-changed, and wait for them to confirm.",
+		Description: "Update fields on a LeanKit AgilePlace card: title, description, card type, size, planned start, planned finish date. Only the fields you pass are changed. To change the card type (for example Story to Defect), get the type id from list_card_types for the card's board. Changes are made as the user and are visible to their team. Before calling, show the user the card with a before and after of each field that's changed. Make it explicit if a field that's un-changed, and wait for them to confirm.",
 		InputSchema: obj{
 			"type": "object",
 			"properties": obj{
 				"cardId":        obj{"type": "string", "description": "The card id that will be changed"},
 				"title":         obj{"type": "string", "description": "New card title. Replaces the whole title."},
 				"description":   obj{"type": "string", "description": "New card description. Replaces the whole description; pass an empty string to clear it."},
+				"typeId":        obj{"type": "string", "description": "New card type id, from list_card_types for the card's board"},
 				"size":          obj{"type": "integer", "minimum": 0, "description": "New size (story points or similar estimate)"},
 				"plannedStart":  obj{"type": "string", "description": "New planned start date, YYYY-MM-DD"},
 				"plannedFinish": obj{"type": "string", "description": "New planned finish date, YYYY-MM-DD"},
@@ -486,6 +487,7 @@ var tools = []tool{
 				CardID        string  `json:"cardId"`
 				Title         *string `json:"title"`
 				Description   *string `json:"description"`
+				TypeID        *string `json:"typeId"`
 				Size          *int    `json:"size"`
 				PlannedStart  *string `json:"plannedStart"`
 				PlannedFinish *string `json:"plannedFinish"`
@@ -508,6 +510,12 @@ var tools = []tool{
 			}
 			if a.Description != nil {
 				set("/description", *a.Description) // "" is allowed: clears it
+			}
+			if a.TypeID != nil {
+				if *a.TypeID == "" {
+					return "", fmt.Errorf("typeId can't be empty")
+				}
+				set("/typeId", *a.TypeID)
 			}
 			if a.Size != nil {
 				set("/size", *a.Size)
@@ -546,6 +554,56 @@ var tools = []tool{
 			}
 
 			return lkQuery("/board/" + url.PathEscape(a.BoardID) + "/leafLanes")
+		},
+	},
+	{
+		Name:        "list_card_types",
+		ReadOnly:    true,
+		Description: "List the card types (such as Story, Defect, Task) available on a LeanKit AgilePlace board, with their ids. Card types belong to a board, so the same name has a different id on each board. Use the id as typeId in create_card or update_card.",
+		InputSchema: obj{
+			"type": "object",
+			"properties": obj{
+				"boardId": obj{"type": "string", "description": "The board id to show card types of"},
+			},
+			"required": []string{"boardId"},
+		},
+		Run: func(args json.RawMessage) (string, error) {
+			var a struct {
+				BoardID string `json:"boardId"`
+			}
+			if err := json.Unmarshal(args, &a); err != nil || a.BoardID == "" {
+				return "", fmt.Errorf("boardId is required")
+			}
+
+			body, err := lkQuery("/board/" + url.PathEscape(a.BoardID))
+			if err != nil {
+				return "", err
+			}
+
+			// decode only the part of the board we need
+			var board struct {
+				CardTypes []struct {
+					ID         string `json:"id"`
+					Name       string `json:"name"`
+					IsCardType bool   `json:"isCardType"`
+				} `json:"cardTypes"`
+			}
+			if err := json.Unmarshal([]byte(body), &board); err != nil {
+				return "", err
+			}
+
+			types := []obj{}
+			for _, t := range board.CardTypes {
+				if t.IsCardType {
+					types = append(types, obj{"id": t.ID, "name": t.Name})
+				}
+			}
+
+			out, err := json.Marshal(obj{"cardTypes": types})
+			if err != nil {
+				return "", err
+			}
+			return string(out), nil
 		},
 	},
 	{
@@ -642,13 +700,14 @@ var tools = []tool{
 	},
 	{
 		Name:        "create_card",
-		Description: "Create a new LeanKit AgilePlace card. Before calling, check with search_cards that a similar card doesn't already exist. Before calling, show the user the title, the destination lane's expandedTitle (from list_lanes) and any other fields, and wait for them to confirm. To assign people, use assign_card with the new card's id afterwards. Prompt the user for more info, providing them with an example of what they might intend, if you think they should provide more info. Prompt the user ensuring they don't want a description if they don't provide one, and provide them an example while asking. Prompt the user for card size before creating the card if they don't provide one, and remind them of any other optional fields that weren't provided.",
+		Description: "Create a new LeanKit AgilePlace card. Before calling, check with search_cards that a similar card doesn't already exist. Before calling, show the user the title, the destination lane's expandedTitle (from list_lanes) and any other fields, and wait for them to confirm. To assign people, use assign_card with the new card's id afterwards. Prompt the user for more info, providing them with an example of what they might intend, if you think they should provide more info. Prompt the user ensuring they don't want a description if they don't provide one, and provide them an example while asking. Prompt the user for the card type if they don't provide one, suggesting one that fits the content (for example a bug or regression is usually a Defect); get the type ids from list_card_types. Prompt the user for card size before creating the card if they don't provide one, and remind them of any other optional fields that weren't provided.",
 		InputSchema: obj{
 			"type": "object",
 			"properties": obj{
 				"laneId":        obj{"type": "string", "description": "Lane to create the card in, from list_lanes. Preferred over boardId. If the user hasn't provided a lane, prompt them to provide one."},
 				"title":         obj{"type": "string", "description": "The card title"},
 				"description":   obj{"type": "string", "description": "Optional card description, usually detailing what's required for the card to be complete. Prompt the user ensuring they don't want a description if they don't provide one, and provide them an example while asking."},
+				"typeId":        obj{"type": "string", "description": "Optional card type id (Story, Defect, etc.), from list_card_types for the destination board. Without it the board's default type is used."},
 				"size":          obj{"type": "integer", "minimum": 0, "description": "Optional size (story points or similar estimate)"},
 				"plannedStart":  obj{"type": "string", "description": "Optional planned start date, YYYY-MM-DD"},
 				"plannedFinish": obj{"type": "string", "description": "Optional planned finish date, YYYY-MM-DD"},
@@ -662,6 +721,7 @@ var tools = []tool{
 				BoardID       string `json:"boardId"`
 				Title         string `json:"title"`
 				Description   string `json:"description"`
+				TypeID        string `json:"typeId"`
 				Size          int    `json:"size"`
 				PlannedStart  string `json:"plannedStart"`
 				PlannedFinish string `json:"plannedFinish"`
@@ -683,6 +743,9 @@ var tools = []tool{
 			body := obj{"destination": destination, "title": a.Title}
 			if a.Description != "" {
 				body["description"] = a.Description
+			}
+			if a.TypeID != "" {
+				body["typeId"] = a.TypeID
 			}
 			if a.Size > 0 {
 				body["size"] = a.Size
@@ -1041,7 +1104,7 @@ func main() {
 			// decoding raw params into p. if it fails, the field stays ""
 			json.Unmarshal(req.Params, &p)
 
-			const serverInstructions = `This server reads and updates LeanKit AgilePlace boards as the user who owns the API token. Before any tool that changes data, emphasize to the user exactly what will change and wait for them to confirm, while providing additional context as needed. Provide suggestions if it seems something might be useful to change or do in addition. Wait for the user to confirm before making any changes. When the user uses a name as a person, use find_user to get their id. When they name a lane, use list_lanes and match on expandedTitle. If there is ever any ambiguity, ask the user to confirm and then remember what they replied with. A user may refer to cards as stories, and parent cards as epics. Remember their usage of these terms. Before create_card, use search_cards to check a similar card doesn't already exist. Keep answers easy to understand and read quickly: summarize results instead of repeating raw JSON.`
+			const serverInstructions = `This server reads and updates LeanKit AgilePlace boards as the user who owns the API token. Before any tool that changes data, emphasize to the user exactly what will change and wait for them to confirm, while providing additional context as needed. Provide suggestions if it seems something might be useful to change or do in addition. Wait for the user to confirm before making any changes. When the user uses a name as a person, use find_user to get their id. When they name a lane, use list_lanes and match on expandedTitle. If there is ever any ambiguity, ask the user to confirm and then remember what they replied with. A user may refer to cards as stories, and parent cards as epics. Cards have a card type (Story, Defect, etc.) that can be set on create_card or changed with update_card; use list_card_types to find the ids. Remember their usage of these terms. Before create_card, use search_cards to check a similar card doesn't already exist. Keep answers easy to understand and read quickly: summarize results instead of repeating raw JSON.`
 
 			send(obj{
 				"id": req.ID,
