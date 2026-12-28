@@ -439,7 +439,7 @@ var tools = []tool{
 	},
 	{
 		Name:        "add_comment",
-		Description: "Add a comment to a LeanKit AgilePlace card. The comment is posted as the user and is visible to their team. Before calling, show the user the exact card (you can find it with the title and id) and comment text, and wait for them to confirm. Provide a link to the card / comment to the user once complete.",
+		Description: "Add a comment to a LeanKit AgilePlace card. The comment is posted as the user and is visible to their team. Before calling, show the user the exact card (you can find it with the title and id) and comment text, and wait for them to confirm. Once complete, give the user a link to the card, where the comment can be seen.",
 		InputSchema: obj{
 			"type": "object",
 			"properties": obj{
@@ -904,7 +904,7 @@ var tools = []tool{
 	},
 	{
 		Name:        "edit_comment",
-		Description: "Replace the text of a comment on a LeanKit AgilePlace card. Only edit comments the user wrote (createdBy matches the user from check_connection). Before calling, show the user the current and new text and wait for them to confirm.",
+		Description: "Replace the text of a comment on a LeanKit AgilePlace card. Only edit comments the user wrote (createdBy matches the user from check_connection). Before calling, show the user the current and new text and wait for them to confirm. Once complete, give the user a link to the card, where the comment can be seen.",
 		InputSchema: obj{
 			"type": "object",
 			"properties": obj{
@@ -1104,7 +1104,7 @@ func main() {
 			// decoding raw params into p. if it fails, the field stays ""
 			json.Unmarshal(req.Params, &p)
 
-			const serverInstructions = `This server reads and updates LeanKit AgilePlace boards as the user who owns the API token. Before any tool that changes data, emphasize to the user exactly what will change and wait for them to confirm, while providing additional context as needed. Provide suggestions if it seems something might be useful to change or do in addition. Wait for the user to confirm before making any changes. When the user uses a name as a person, use find_user to get their id. When they name a lane, use list_lanes and match on expandedTitle. If there is ever any ambiguity, ask the user to confirm and then remember what they replied with. A user may refer to cards as stories, and parent cards as epics. Cards have a card type (Story, Defect, etc.) that can be set on create_card or changed with update_card; use list_card_types to find the ids. Remember their usage of these terms. Before create_card, use search_cards to check a similar card doesn't already exist. Keep answers easy to understand and read quickly: summarize results instead of repeating raw JSON.`
+			serverInstructions := `This server reads and updates LeanKit AgilePlace boards as the user who owns the API token. Before any tool that changes data, emphasize to the user exactly what will change and wait for them to confirm, while providing additional context as needed. Provide suggestions if it seems something might be useful to change or do in addition. Wait for the user to confirm before making any changes. When the user uses a name as a person, use find_user to get their id. When they name a lane, use list_lanes and match on expandedTitle. If there is ever any ambiguity, ask the user to confirm and then remember what they replied with. A user may refer to cards as stories, and parent cards as epics. Cards have a card type (Story, Defect, etc.) that can be set on create_card or changed with update_card; use list_card_types to find the ids. Remember their usage of these terms. Before create_card, use search_cards to check a similar card doesn't already exist. Keep answers easy to understand and read quickly: summarize results instead of repeating raw JSON. Whenever you mention a card, including in results from tools that list, search or get cards and after creating, updating or commenting on a card, show it as a markdown link to the card: https://` + leankitHost + `/card/<cardId>, with the card title (or its id when there's no title) as the link text. Comments don't have their own link, so for comments link to the card they're on.`
 
 			send(obj{
 				"id": req.ID,
